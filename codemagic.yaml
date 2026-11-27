@@ -1,0 +1,114 @@
+# Builds play! for iPhone on Codemagic's Macs from the zip sitting next to this file.
+#
+# The repository holds two things and nothing else:
+#   codemagic.yaml              this file, uploaded once and left alone
+#   Play-iPhone-v3.4.zip        the build, replaced each release
+#
+# To put out a new version: delete the old zip, drag the new one in, commit. That's it.
+# Codemagic unpacks it and builds, so there is no folder structure for you to get wrong.
+#
+# Before the first build, in Codemagic: Environment variables > add TMDB_TOKEN (your TMDB read
+# access token), mark it Secret, and put it in a group called "tmdb".
+
+workflows:
+  play-iphone:
+    name: play! for iPhone
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      groups:
+        - tmdb
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Unpack the zip
+        script: |
+          set -e
+
+          # Exactly one zip, so there is never a question which one is being built.
+          COUNT=$(ls -1 Play-iPhone-*.zip 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$COUNT" = "0" ]; then
+            echo "There is no Play-iPhone-*.zip in this repository."
+            echo "Drag the build's zip in next to codemagic.yaml and commit it."
+            exit 1
+          fi
+          if [ "$COUNT" != "1" ]; then
+            echo "There is more than one zip in here, so I don't know which to build:"
+            ls -1 Play-iPhone-*.zip
+            echo "Delete the old ones, leaving only the version you want."
+            exit 1
+          fi
+          ZIP=$(ls -1 Play-iPhone-*.zip)
+          echo "Building $ZIP"
+
+          # codemagic.yaml is left out on purpose: the copy inside the zip must not land on top
+          # of this one. The pattern matches it at any depth, because a zip made by right-clicking
+          # a folder in Windows holds it one level down.
+          unzip -o -q "$ZIP" -x '*codemagic.yaml' -d unpacked
+
+          # The project is either at the top of the zip, or inside one folder (which is what
+          # Windows does if you right-click a folder and compress it). Both are fine.
+          if [ -f unpacked/pubspec.yaml ]; then
+            SRC=unpacked
+          else
+            FOUND=$(find unpacked -maxdepth 2 -name pubspec.yaml | head -1)
+            SRC=$(dirname "$FOUND")
+          fi
+          if [ ! -f "$SRC/pubspec.yaml" ]; then
+            echo "Could not find pubspec.yaml inside $ZIP, so this is not a play! build."
+            echo "What the zip holds at the top:"
+            ls -1 unpacked | head -20
+            exit 1
+          fi
+
+          # bring it up to the top, where the rest of the build expects it
+          cp -R "$SRC"/. .
+          rm -rf unpacked
+          echo "Unpacked. Version: $(grep '^version:' pubspec.yaml)"
+
+      - name: Make the iPhone project files
+        script: |
+          flutter create --platforms=ios --org com.breadedgames --project-name play_app .
+          rm -rf test
+      - name: App name, and show its folder in the Files app
+        script: |
+          PL=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName play!" "$PL"
+          /usr/libexec/PlistBuddy -c "Delete :UIFileSharingEnabled" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PL"
+          /usr/libexec/PlistBuddy -c "Delete :LSSupportsOpeningDocumentsInPlace" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PL"
+
+      - name: Keep playing off screen, and let it make captions
+        script: |
+          # play! is a media player, so it asks iOS for the audio background mode. That keeps a
+          # film or an album going when you lock the phone or switch apps, and it is also what
+          # lets long work carry on off screen: iOS keeps the whole app running while it is
+          # still playing something.
+          PL=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PL"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PL"
+
+          # Why the app wants to listen to a film, shown in the iOS prompt. On-device
+          # recognition is asked for, so nothing is sent anywhere.
+          /usr/libexec/PlistBuddy -c "Delete :NSSpeechRecognitionUsageDescription" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'play! listens to a film on this phone to write its captions. Nothing is sent anywhere.'" "$PL"
+          python3 tools/ios_native.py ios/Runner/AppDelegate.swift
+
+      - name: Get packages and make the app icon
+        script: |
+          flutter pub get
+          dart run flutter_launcher_icons
+      - name: Build (unsigned)
+        script: |
+          flutter build ios --release --no-codesign --dart-define=TMDB_TOKEN="$TMDB_TOKEN"
+      - name: Pack it into Play.ipa
+        script: |
+          rm -rf Payload Play.ipa
+          mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry Play.ipa Payload
+    artifacts:
+      - Play.ipa

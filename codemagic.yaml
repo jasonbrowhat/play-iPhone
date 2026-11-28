@@ -137,6 +137,20 @@ workflows:
         script: |
           flutter pub get
           dart run flutter_launcher_icons
+
+      - name: Check every name is in scope before compiling
+        script: |
+          # A name used without its import compiles nowhere, and the checks that ran before
+          # this one could not see it: they confirm braces balance and that a class exists
+          # somewhere in the project, not that it is in scope in the file using it. That cost a
+          # build. This asks the question properly, in a second, by following each file's own
+          # imports.
+          python3 tools/scope_check.py lib
+          # and the analyzer too, which is the real authority, when it is available
+          flutter analyze --no-fatal-infos --no-fatal-warnings || {
+            echo "analyze found problems; see above"
+            exit 1
+          }
       - name: Build (unsigned)
         script: |
           # Why this is not just `flutter build ios --no-codesign`:

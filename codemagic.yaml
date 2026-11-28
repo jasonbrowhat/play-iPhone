@@ -80,6 +80,37 @@ workflows:
           /usr/libexec/PlistBuddy -c "Delete :LSSupportsOpeningDocumentsInPlace" "$PL" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PL"
 
+
+      - name: Let other apps send videos to play!
+        script: |
+          # Declaring the kinds of file play! can open is what puts it in the Share sheet and
+          # the "Open in" list. Without this the only way in is the Files app by hand, which
+          # means downloading in another app, switching to Files, and copying.
+          #
+          # LSHandlerRank Alternate, not Owner: play! can open these, it does not claim to own
+          # them. LSSupportsOpeningDocumentsInPlace is already set above, so a file opened this
+          # way is read where it sits rather than copied twice.
+          PL=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleDocumentTypes" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes array" "$PL"
+          add_type() {
+            I=$1; NAME=$2; shift 2
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$I dict" "$PL"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$I:CFBundleTypeName string '$NAME'" "$PL"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$I:LSHandlerRank string Alternate" "$PL"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$I:LSItemContentTypes array" "$PL"
+            J=0
+            for T in "$@"; do
+              /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$I:LSItemContentTypes:$J string $T" "$PL"
+              J=$((J+1))
+            done
+          }
+          add_type 0 "Video" public.movie public.mpeg-4 com.apple.quicktime-movie public.avi
+          add_type 1 "Matroska video" org.matroska.mkv dyn.ah62d4rv4ge80874dqq
+          add_type 2 "Music" public.audio public.mp3 public.mpeg-4-audio org.xiph.flac
+          add_type 3 "Picture" public.image public.jpeg public.png
+          add_type 4 "Subtitles" public.plain-text
+
       - name: Keep playing off screen, and let it make captions
         script: |
           # play! is a media player, so it asks iOS for the audio background mode. That keeps a
@@ -96,6 +127,11 @@ workflows:
           /usr/libexec/PlistBuddy -c "Delete :NSSpeechRecognitionUsageDescription" "$PL" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'play! listens to a film on this phone to write its captions. Nothing is sent anywhere.'" "$PL"
           python3 tools/ios_native.py ios/Runner/AppDelegate.swift
+          # Then check the result the way the compiler cares about: which class each piece
+          # actually ended up inside. A patch can leave the braces balanced and still put an
+          # override in a class that has nothing to override, which Swift rejects outright.
+          # That cost a whole build to find out, because Flutter hides the real error.
+          python3 tools/swift_check.py ios/Runner/AppDelegate.swift
 
       - name: Get packages and make the app icon
         script: |
@@ -103,7 +139,25 @@ workflows:
           dart run flutter_launcher_icons
       - name: Build (unsigned)
         script: |
-          flutter build ios --release --no-codesign --dart-define=TMDB_TOKEN="$TMDB_TOKEN"
+          # --verbose matters here. Without it, when an unsigned build fails Flutter prints
+          # "requires a selected Development Team" and NONE of Xcode's own output, so the real
+          # error is invisible. The team message is not the problem: an unsigned build cannot
+          # fail for want of a signing team.
+          # No pipe: a pipe hides the real exit code, and PIPESTATUS is a bashism this may not
+          # be running under. Redirect to a file, then read the status plainly.
+          set +e
+          flutter build ios --release --no-codesign --verbose \
+            --dart-define=TMDB_TOKEN="$TMDB_TOKEN" > /tmp/ios-build.log 2>&1
+          STATUS=$?
+          set -e
+          tail -120 /tmp/ios-build.log
+          if [ "$STATUS" != "0" ]; then
+            echo "=============== the Xcode errors, which the banner above hides ==============="
+            grep -nE "error:|\*\* BUILD FAILED|cannot find|does not override|no such module" \
+              /tmp/ios-build.log | head -60
+            echo "============================================================================="
+            exit "$STATUS"
+          fi
       - name: Pack it into Play.ipa
         script: |
           rm -rf Payload Play.ipa

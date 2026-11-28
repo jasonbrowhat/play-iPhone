@@ -139,30 +139,81 @@ workflows:
           dart run flutter_launcher_icons
       - name: Build (unsigned)
         script: |
-          # --verbose matters here. Without it, when an unsigned build fails Flutter prints
-          # "requires a selected Development Team" and NONE of Xcode's own output, so the real
-          # error is invisible. The team message is not the problem: an unsigned build cannot
-          # fail for want of a signing team.
-          # No pipe: a pipe hides the real exit code, and PIPESTATUS is a bashism this may not
-          # be running under. Redirect to a file, then read the status plainly.
+          # Why this is not just `flutter build ios --no-codesign`:
+          #
+          # --no-codesign turns signing off for the Runner target only. media_kit brings
+          # frameworks with it, and those get a CodeSign step of their own which is still on.
+          # With no signing identity on a build machine that step fails, and Xcode reports it as
+          # "Command CodeSign failed with a nonzero exit code" -- a line with no "error:" in it,
+          # under a "** BUILD FAILED **" with nothing else to go on. Flutter then prints its
+          # Development Team box over the top, which is what sent us looking at signing.
+          #
+          # Setting the signing flags on the xcodebuild command line applies them to every
+          # target, pods included, so nothing gets signed and nothing needs an identity.
+          #
+          # --config-only writes the Xcode settings and the Dart defines (the TMDB token among
+          # them) into Generated.xcconfig and runs pod install, without building. The Xcode
+          # build then compiles the Dart itself through Flutter's own build phase.
           set +e
-          flutter build ios --release --no-codesign --verbose \
-            --dart-define=TMDB_TOKEN="$TMDB_TOKEN" > /tmp/ios-build.log 2>&1
+          flutter build ios --config-only --release --no-codesign \
+            --dart-define=TMDB_TOKEN="$TMDB_TOKEN" > /tmp/config.log 2>&1
+          CFG=$?
+          set -e
+          tail -30 /tmp/config.log
+          if [ "$CFG" != "0" ]; then
+            echo "Could not set the project up. The whole log:"
+            cat /tmp/config.log
+            exit "$CFG"
+          fi
+
+          set +e
+          xcodebuild \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios_dd \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            build > /tmp/ios-build.log 2>&1
           STATUS=$?
           set -e
-          tail -120 /tmp/ios-build.log
+          tail -60 /tmp/ios-build.log
           if [ "$STATUS" != "0" ]; then
-            echo "=============== the Xcode errors, which the banner above hides ==============="
-            grep -nE "error:|\*\* BUILD FAILED|cannot find|does not override|no such module" \
+            echo "=============== what actually went wrong ==============="
+            # Every shape a real failure takes. "error:" alone is not enough: a build phase
+            # failing says "failed with a nonzero exit code" and nothing else, which is how the
+            # last one hid.
+            grep -nE "error:|warning: no rule|failed with a nonzero exit code|The following build commands failed|errSec|No such file or directory|does not override|no such module|Undefined symbol|ld: " \
               /tmp/ios-build.log | head -60
-            echo "============================================================================="
+            echo "--------- and the last thing Xcode said ---------"
+            grep -n "\*\* BUILD FAILED \*\*" /tmp/ios-build.log | tail -1 | cut -d: -f1 | \
+              while read L; do
+                S=$((L-40)); [ "$S" -lt 1 ] && S=1
+                sed -n "${S},$((L+15))p" /tmp/ios-build.log
+              done
+            echo "======================================================="
             exit "$STATUS"
           fi
       - name: Pack it into Play.ipa
         script: |
+          # Find the app rather than assuming where it is: it lands somewhere different
+          # depending on whether Flutter or xcodebuild did the building.
+          APP=$(find build -name 'Runner.app' -type d -path '*iphoneos*' 2>/dev/null | head -1)
+          if [ -z "$APP" ]; then
+            echo "No Runner.app was produced. Where the build put things:"
+            find build -maxdepth 4 -name '*.app' -o -maxdepth 4 -name 'Products' | head -20
+            exit 1
+          fi
+          echo "packing $APP"
           rm -rf Payload Play.ipa
           mkdir Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
+          cp -R "$APP" Payload/
           zip -qry Play.ipa Payload
+          ls -la Play.ipa
     artifacts:
       - Play.ipa

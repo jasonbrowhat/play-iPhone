@@ -70,6 +70,11 @@ workflows:
       - name: Make the iPhone project files
         script: |
           flutter create --platforms=ios --org com.breadedgames --project-name play_app .
+          # flutter create owns the name analysis_options.yaml and writes its own, which
+          # includes package:flutter_lints -- not in pubspec.yaml, so every build warned that the
+          # URI could not be found, and none of the lints it names were running either. Ours goes
+          # in afterwards and pulls in no package.
+          cp tools/analysis_options.yaml analysis_options.yaml
           rm -rf test
       - name: App name, and show its folder in the Files app
         script: |
@@ -126,6 +131,17 @@ workflows:
           # recognition is asked for, so nothing is sent anywhere.
           /usr/libexec/PlistBuddy -c "Delete :NSSpeechRecognitionUsageDescription" "$PL" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'play! listens to a film on this phone to write its captions. Nothing is sent anywhere.'" "$PL"
+
+          # Finding play! on the PC means shouting on the home network, and since iOS 14 an app
+          # has to say why before iOS will let it. Without this line the shout goes nowhere and
+          # no PC is ever found, with no error to show for it.
+          /usr/libexec/PlistBuddy -c "Delete :NSLocalNetworkUsageDescription" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'play! finds play! on your PC and your TVs over your home Wi-Fi, so this phone can watch what is on them and they can watch what is on it. Nothing goes over the internet.'" "$PL"
+          # Plain HTTP to a PC on your own network. The PC has no certificate and no name on the
+          # internet, so this allows local addresses only; everything else still has to be HTTPS.
+          /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PL"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PL"
           python3 tools/ios_native.py ios/Runner/AppDelegate.swift
           # Then check the result the way the compiler cares about: which class each piece
           # actually ended up inside. A patch can leave the braces balanced and still put an
@@ -146,6 +162,11 @@ workflows:
           # build. This asks the question properly, in a second, by following each file's own
           # imports.
           python3 tools/scope_check.py lib
+          # three mistakes the analyzer calls errors, findable from the source alone in a second
+          # rather than minutes in: a const collection with a `for` in it, an `await` on a method
+          # that gives back nothing, and a private class or method nothing uses. All three cost
+          # the 5.3 build.
+          python3 tools/dart_lints.py lib
           # and the analyzer too, which is the real authority, when it is available
           flutter analyze --no-fatal-infos --no-fatal-warnings || {
             echo "analyze found problems; see above"

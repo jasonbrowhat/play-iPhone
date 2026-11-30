@@ -132,6 +132,17 @@ workflows:
           /usr/libexec/PlistBuddy -c "Delete :NSSpeechRecognitionUsageDescription" "$PL" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'play! listens to a film on this phone to write its captions. Nothing is sent anywhere.'" "$PL"
 
+          # Pairing by pointing the phone at the QR code on the PC's screen. Without this line
+          # iOS does not refuse the camera politely -- it kills the app the moment it is asked
+          # for, so the Scan a QR code button would close play! instead of opening the camera.
+          /usr/libexec/PlistBuddy -c "Delete :NSCameraUsageDescription" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'play! uses the camera once, to read the pairing code on your PC. No picture is kept or sent anywhere.'" "$PL"
+
+          # Keeping your photos on the PC. As with the camera, iOS kills the app outright if the
+          # photo library is asked for without this, rather than refusing politely.
+          /usr/libexec/PlistBuddy -c "Delete :NSPhotoLibraryUsageDescription" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'play! reads your photos so it can keep a copy of them on your own PC over your home Wi-Fi. Nothing goes over the internet.'" "$PL"
+
           # Finding play! on the PC means shouting on the home network, and since iOS 14 an app
           # has to say why before iOS will let it. Without this line the shout goes nowhere and
           # no PC is ever found, with no error to show for it.
@@ -152,6 +163,21 @@ workflows:
       - name: Get packages and make the app icon
         script: |
           flutter pub get
+
+          # Picture in picture needs mpv's frames, and media_kit_video keeps its texture in a
+          # private field with an internal initialiser, so there is no public route to it. Two
+          # lines are added to its TextureSW.swift. Every copy is patched because the podspec
+          # runs a make that stages the common sources into the ios folder, and whether that
+          # copies or links is not ours to depend on.
+          #
+          # This never fails the build: the file belongs to someone else and can change at any
+          # pub get, and a version bump that stops PiP working must not stop a release that
+          # fixes something else. If it cannot be applied it shouts here and the app reports
+          # picture in picture as unavailable.
+          for f in $(find "$HOME/.pub-cache" -path '*media_kit_video*' -name 'TextureSW.swift' 2>/dev/null); do
+            chmod u+w "$f" 2>/dev/null || true
+            python3 tools/pip_patch.py "$f" || true
+          done
           dart run flutter_launcher_icons
 
       - name: Check every name is in scope before compiling

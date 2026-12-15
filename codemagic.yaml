@@ -84,6 +84,12 @@ workflows:
           /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PL"
           /usr/libexec/PlistBuddy -c "Delete :LSSupportsOpeningDocumentsInPlace" "$PL" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PL"
+          # Keeps the sound going with the phone locked or a call coming in, which is what
+          # listening along with the TV needs. Without this iOS stops the audio the moment the
+          # screen goes off, and headphones go quiet as soon as you put the phone down.
+          /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PL" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PL"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PL"
 
 
       - name: Let other apps send videos to play!
@@ -193,6 +199,13 @@ workflows:
           # that gives back nothing, and a private class or method nothing uses. All three cost
           # the 5.3 build.
           python3 tools/dart_lints.py lib
+          # and the logic checkers, which are Python ports of the risky parts tested against the
+          # Dart. Each one failed for real once before it existed.
+          for t in actors assets demo guides picker remote listening hide_scenes kids logos rows sweep subs favs profiles pairing fix_sync qr_link outbox themes next_up sync_wire content_id \
+                   dupes list_source drive_sync redact resume preview_fit serve_bits \
+                   search_rank auto_wont profile_bits scope_check; do
+            if [ -f "tools/$t.py" ]; then python3 -I "tools/$t.py" || exit 1; fi
+          done
           # and the analyzer too, which is the real authority, when it is available
           flutter analyze --no-fatal-infos --no-fatal-warnings || {
             echo "analyze found problems; see above"
@@ -278,3 +291,100 @@ workflows:
           ls -la Play.ipa
     artifacts:
       - Play.ipa
+
+  play-android:
+    name: play! for Android
+    # Linux, not a Mac: an APK needs no Apple anything, so this is the cheaper machine and the
+    # faster build. It is also why the Roku chat said to do Android first.
+    instance_type: linux_x2
+    max_build_duration: 45
+    environment:
+      groups:
+        - tmdb
+      flutter: stable
+      java: 17
+    scripts:
+      - name: Unpack the zip
+        script: |
+          set -e
+
+          # Exactly one zip, so there is never a question which one is being built.
+          COUNT=$(ls -1 Play-iPhone-*.zip 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$COUNT" = "0" ]; then
+            echo "There is no Play-iPhone-*.zip in this repository."
+            echo "Drag the build's zip in next to codemagic.yaml and commit it."
+            exit 1
+          fi
+          if [ "$COUNT" != "1" ]; then
+            echo "There is more than one zip in here, so I don't know which to build:"
+            ls -1 Play-iPhone-*.zip
+            echo "Delete the old ones, leaving only the version you want."
+            exit 1
+          fi
+          ZIP=$(ls -1 Play-iPhone-*.zip)
+          echo "Building $ZIP"
+
+          # codemagic.yaml is left out on purpose: the copy inside the zip must not land on top
+          # of this one. The pattern matches it at any depth, because a zip made by right-clicking
+          # a folder in Windows holds it one level down.
+          unzip -o -q "$ZIP" -x '*codemagic.yaml' -d unpacked
+
+          # The project is either at the top of the zip, or inside one folder (which is what
+          # Windows does if you right-click a folder and compress it). Both are fine.
+          if [ -f unpacked/pubspec.yaml ]; then
+            SRC=unpacked
+          else
+            FOUND=$(find unpacked -maxdepth 2 -name pubspec.yaml | head -1)
+            SRC=$(dirname "$FOUND")
+          fi
+          if [ ! -f "$SRC/pubspec.yaml" ]; then
+            echo "Could not find pubspec.yaml inside $ZIP, so this is not a play! build."
+            echo "What the zip holds at the top:"
+            ls -1 unpacked | head -20
+            exit 1
+          fi
+
+          # bring it up to the top, where the rest of the build expects it
+          cp -R "$SRC"/. .
+          rm -rf unpacked
+          echo "Unpacked. Version: $(grep '^version:' pubspec.yaml)"
+
+      - name: Make the Android project files
+        script: |
+          # Same as the iPhone side: the repo holds lib/ and pubspec.yaml, and the platform
+          # folder is made here rather than committed, so there is nothing to keep in step by
+          # hand. --platforms=android leaves lib/ alone.
+          flutter create --platforms=android --org com.breadedgames --project-name play_app .
+          rm -rf test
+          cp tools/analysis_options.yaml analysis_options.yaml
+
+      - name: Permissions and the app's name
+        script: |
+          set -e
+          M=android/app/src/main/AndroidManifest.xml
+          if [ ! -f "$M" ]; then echo "No AndroidManifest.xml; flutter create did not run."; exit 1; fi
+
+          # Android has no equivalent of iOS's local-network prompt, so talking to the PC and the
+          # TVs needs nothing beyond INTERNET. The rest are for the pieces that do have an iOS
+          # permission behind them, so that the Android twins have somewhere to land.
+          python3 tools/android_manifest.py "$M"
+          echo "--- the manifest now asks for ---"
+          grep -o 'android.permission.[A-Z_]*' "$M" | sort -u
+
+      - name: Check every name is in scope before compiling
+        script: |
+          set -e
+          python3 -I tools/scope_check.py
+          python3 -I tools/dart_lints.py lib
+          for t in pairing fix_sync qr_link outbox themes serve_bits next_up sync_wire \
+                   content_id dupes list_source drive_sync redact resume preview_fit; do
+            python3 -I "tools/$t.py"
+          done
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build the APK
+        script: |
+          flutter build apk --release --dart-define=TMDB_TOKEN=$TMDB_TOKEN
+          ls -la build/app/outputs/flutter-apk/
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk

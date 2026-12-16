@@ -203,7 +203,8 @@ workflows:
           # Dart. Each one failed for real once before it existed.
           for t in actors assets demo guides picker listening hide_scenes kids logos rows sweep subs favs profiles pairing fix_sync qr_link outbox themes next_up sync_wire content_id \
                    dupes list_source drive_sync redact resume preview_fit serve_bits \
-                   search_rank auto_wont profile_bits snapping batch93 batch95 pc_theme scope_check; do
+                   search_rank auto_wont profile_bits snapping batch93 batch95 batch97 \
+                   wire_shape history_sync pc_theme scope_check; do
             if [ -f "tools/$t.py" ]; then python3 -I "tools/$t.py" || exit 1; fi
           done
           # and the analyzer too, which is the real authority, when it is available

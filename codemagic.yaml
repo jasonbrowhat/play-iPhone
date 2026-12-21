@@ -196,6 +196,11 @@ workflows:
           # that gives back nothing, and a private class or method nothing uses. All three cost
           # the 5.3 build.
           python3 tools/dart_lints.py lib
+          # three more the analyzer calls errors and everything above was blind to: a named
+          # argument label with widget. on the front, a declaration left as a bare type with no
+          # name, and a required named parameter a call does not pass. All three shipped in 10.2
+          # with all fifty-one other checkers green, and cost a build with nineteen errors.
+          python3 -I tools/arg_check.py lib
           # every batch checker: each one holds the rules of the version it is named for, so a
           # later build cannot quietly undo what an earlier one was asked to do
           for t in tools/batch*.py; do

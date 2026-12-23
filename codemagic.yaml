@@ -204,6 +204,10 @@ workflows:
           # and the one shared reader those three stand on, with its own awkward cases as tests:
           # three copies of it had drifted apart, and one was wrong about a raw string
           python3 -I tools/dartsrc.py
+          # the type mistakes that need no type inference: a member a class has not got, reached
+          # through a catch variable or a widget field, and a dart:io name with no dart:io.
+          # 10.5 lost a build to six type errors with every other checker green.
+          python3 -I tools/type_check.py lib
           # every batch checker: each one holds the rules of the version it is named for, so a
           # later build cannot quietly undo what an earlier one was asked to do
           for t in tools/batch*.py; do

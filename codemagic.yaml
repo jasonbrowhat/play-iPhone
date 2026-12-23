@@ -201,6 +201,9 @@ workflows:
           # name, and a required named parameter a call does not pass. All three shipped in 10.2
           # with all fifty-one other checkers green, and cost a build with nineteen errors.
           python3 -I tools/arg_check.py lib
+          # and the one shared reader those three stand on, with its own awkward cases as tests:
+          # three copies of it had drifted apart, and one was wrong about a raw string
+          python3 -I tools/dartsrc.py
           # every batch checker: each one holds the rules of the version it is named for, so a
           # later build cannot quietly undo what an earlier one was asked to do
           for t in tools/batch*.py; do
@@ -209,6 +212,8 @@ workflows:
           # everything that can sync, syncs: the three lists in state.dart have to agree, and a
           # new setting has to be put in one of them rather than quietly never travelling
           python3 -I tools/sync_all.py
+          # subtitle files: the reader, the writer and PC 3.64's fallback names
+          python3 -I tools/subfiles.py
           # and the analyzer too, which is the real authority, when it is available
           flutter analyze --no-fatal-infos --no-fatal-warnings || {
             echo "analyze found problems; see above"

@@ -218,6 +218,10 @@ workflows:
           python3 -I tools/sync_all.py
           # subtitle files: the reader, the writer and PC 3.64's fallback names
           python3 -I tools/subfiles.py
+          # the music file's merge, which must never lose a playlist somebody made by hand
+          python3 -I tools/music_json.py
+          # the tag readers, against files built byte by byte
+          python3 -I tools/tags.py
           # and the analyzer too, which is the real authority, when it is available
           flutter analyze --no-fatal-infos --no-fatal-warnings || {
             echo "analyze found problems; see above"
